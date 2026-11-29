@@ -12,6 +12,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/limits.h>
+#include <signal.h>
 #include <stddef.h>
 #include <sys/sendfile.h>
 #include <sys/stat.h>
@@ -390,10 +391,13 @@ int read_request(int fd, char *buffer, int cap, int *len) {
 
     ssize_t n = read(fd, buffer + read_bytes, cap - read_bytes - 1);
     if (n == 0) {
-      // Client aborted sending request
+      // Client send FIN packet prematurely
       return -1;
     }
     if (n < 0) {
+      if (errno == ECONNRESET) {
+        return -1;
+      }
       if (errno == EAGAIN || errno == EWOULDBLOCK) {
         return 408;
       }
@@ -493,6 +497,8 @@ void handle_client(int cfd, char *dir_path) {
 }
 
 int main(int argc, char *argv[]) {
+  signal(SIGPIPE, SIG_IGN);
+
   long int port = -1;
   char directory[PATH_MAX];
   directory[0] = '\0';
