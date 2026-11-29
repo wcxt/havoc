@@ -144,6 +144,15 @@ char *get_http_code_message(int code) {
   }
 }
 
+// send_status writes HTTP 1.1 response to fd with specified status code and
+// it's message Returns -1 on writing error or 0 on success
+int send_status(int fd, int status) {
+  int n = dprintf(
+      fd, "HTTP/1.1 %d %s\r\nConnection: Close\r\nContent-Length: 0\r\n\r\n",
+      status, get_http_code_message(status));
+  return n < 0 ? -1 : 0;
+}
+
 // parse_start_line parses data buffer containing startline fragment.
 // It stores the value results in http_request fields
 // and validates their correctnessc according to HTTP RFC
@@ -277,9 +286,7 @@ void handle_request(int fd, HttpRequest *http_request, char *dir_path) {
 
   char actualpath[PATH_MAX];
   if (realpath(full_path, actualpath) == NULL) {
-    dprintf(fd,
-            "HTTP/1.1 404 %s\r\nConnection: Close\r\nContent-Length: 0\r\n\r\n",
-            get_http_code_message(404));
+    send_status(fd, 404);
     return;
   }
 
@@ -287,10 +294,7 @@ void handle_request(int fd, HttpRequest *http_request, char *dir_path) {
     if (strncmp(actualpath, dir_path, strlen(dir_path)) != 0 ||
         (actualpath[strlen(dir_path)] != '\0' &&
          actualpath[strlen(dir_path)] != '/')) {
-      dprintf(
-          fd,
-          "HTTP/1.1 404 %s\r\nConnection: Close\r\nContent-Length: 0\r\n\r\n",
-          get_http_code_message(404));
+      send_status(fd, 404);
       return;
     }
   }
@@ -298,16 +302,10 @@ void handle_request(int fd, HttpRequest *http_request, char *dir_path) {
   int rfd = open(actualpath, O_RDONLY);
   if (rfd < 0) {
     if (errno == ENOENT) {
-      dprintf(
-          fd,
-          "HTTP/1.1 404 %s\r\nConnection: Close\r\nContent-Length: 0\r\n\r\n",
-          get_http_code_message(404));
+      send_status(fd, 404);
     } else {
       perror("open");
-      dprintf(
-          fd,
-          "HTTP/1.1 500 %s\r\nConnection: Close\r\nContent-Length: 0\r\n\r\n",
-          get_http_code_message(500));
+      send_status(fd, 500);
     }
     return;
   }
@@ -318,18 +316,14 @@ void handle_request(int fd, HttpRequest *http_request, char *dir_path) {
   if (ret < 0) {
     perror("fstat");
     close(rfd);
-    dprintf(fd,
-            "HTTP/1.1 500 %s\r\nConnection: Close\r\nContent-Length: 0\r\n\r\n",
-            get_http_code_message(500));
+    send_status(fd, 500);
     return;
   }
 
   // Only regular files are sendable
   if (!S_ISREG(st.st_mode)) {
     close(rfd);
-    dprintf(fd,
-            "HTTP/1.1 404 %s\r\nConnection: Close\r\nContent-Length: 0\r\n\r\n",
-            get_http_code_message(404));
+    send_status(fd, 404);
     return;
   }
 
@@ -435,10 +429,7 @@ void handle_client(int cfd, char *dir_path) {
   int ret = read_request(cfd, req_buf, MAX_REQUEST_SIZE, &req_len);
   if (ret != 0) {
     if (ret > 0) {
-      dprintf(
-          cfd,
-          "HTTP/1.1 %d %s\r\nConnection: Close\r\nContent-Length: 0\r\n\r\n",
-          ret, get_http_code_message(ret));
+      send_status(cfd, ret);
     }
     close(cfd);
     return;
@@ -447,9 +438,7 @@ void handle_client(int cfd, char *dir_path) {
 
   char *startline_end = strstr(req_buf, "\r\n");
   if (startline_end == NULL) {
-    dprintf(cfd,
-            "HTTP/1.1 %d %s\r\nConnection: Close\r\nContent-Length: 0\r\n\r\n",
-            400, get_http_code_message(400));
+    send_status(cfd, 400);
     close(cfd);
     return;
   }
@@ -458,9 +447,7 @@ void handle_client(int cfd, char *dir_path) {
 
   ret = parse_start_line(req_buf, &http_request);
   if (ret > 0) {
-    dprintf(cfd,
-            "HTTP/1.1 %d %s\r\nConnection: Close\r\nContent-Length: 0\r\n\r\n",
-            ret, get_http_code_message(ret));
+    send_status(cfd, ret);
     close(cfd);
     return;
   }
@@ -474,9 +461,7 @@ void handle_client(int cfd, char *dir_path) {
   } else if (headers_start[1] == '\n' && headers_start[0] == '\r') {
     headers_end = headers_start;
   } else {
-    dprintf(cfd,
-            "HTTP/1.1 %d %s\r\nConnection: Close\r\nContent-Length: 0\r\n\r\n",
-            500, get_http_code_message(500));
+    send_status(cfd, 500);
     close(cfd);
     return;
   }
@@ -484,9 +469,7 @@ void handle_client(int cfd, char *dir_path) {
 
   ret = parse_headers(headers_start, &http_request);
   if (ret > 0) {
-    dprintf(cfd,
-            "HTTP/1.1 %d %s\r\nConnection: Close\r\nContent-Length: 0\r\n\r\n",
-            ret, get_http_code_message(ret));
+    send_status(cfd, ret);
     close(cfd);
     return;
   }
