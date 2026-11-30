@@ -22,6 +22,8 @@
 #define MAX_REQUEST_SIZE 65536
 #define MAX_REQUEST_HEADERS 64
 #define MAX_URI_LENGTH 1024
+#define SOCKET_TIMEOUT 5
+#define DEFAULT_PORT 8080
 
 typedef struct {
   char *key;
@@ -600,7 +602,7 @@ int main(int argc, char *argv[]) {
   }
 
   if (port == -1) {
-    port = 8080;
+    port = DEFAULT_PORT;
   }
   if (directory[0] == '\0') {
     fprintf(stderr, "flag -d / --directory is required\n");
@@ -663,7 +665,7 @@ int main(int argc, char *argv[]) {
       perror("accept");
       break;
     }
-    struct timeval tv = {.tv_sec = 5, .tv_usec = 0};
+    struct timeval tv = {.tv_sec = SOCKET_TIMEOUT, .tv_usec = 0};
 
     setsockopt(cfd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
     setsockopt(cfd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
