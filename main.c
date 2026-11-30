@@ -358,6 +358,14 @@ void handle_request(int fd, HttpRequest *http_request, char *dir_path) {
   close(rfd);
 }
 
+typedef enum {
+  READ_OK,
+  READ_GONE,
+  READ_TIMEOUT,
+  READ_TOO_LARGE,
+  READ_IO_ERROR,
+} ReadResult;
+
 // read request reads data from fd to the buffer of specified
 // capacity and writes length of read data to the len pointer.
 // read request also append null byte to buffer.
@@ -366,7 +374,7 @@ void handle_request(int fd, HttpRequest *http_request, char *dir_path) {
 //
 // Additionally read_request can fail on either timeoout from read operation
 // Or reading request after the deadline has been exceeded
-int read_request(int fd, char *buffer, int cap, int *len) {
+ReadResult read_request(int fd, char *buffer, int cap, int *len) {
   time_t deadline = time(NULL);
   deadline += 8;
 
@@ -374,32 +382,31 @@ int read_request(int fd, char *buffer, int cap, int *len) {
   while (1) {
 
     if (read_bytes >= cap - 1) {
-      return 413;
+      return READ_TOO_LARGE;
     }
 
     time_t current = time(NULL);
     double diff = difftime(deadline, current);
     if (diff <= 0) {
-      return 408;
+      return READ_TIMEOUT;
     }
 
     ssize_t n = read(fd, buffer + read_bytes, cap - read_bytes - 1);
     if (n == 0) {
       // Client send FIN packet prematurely
-      return -1;
+      return READ_GONE;
     }
     if (n < 0) {
       if (errno == ECONNRESET) {
-        return -1;
+        return READ_GONE;
       }
       if (errno == EAGAIN || errno == EWOULDBLOCK) {
-        return 408;
+        return READ_TIMEOUT;
       }
       if (errno == EINTR) {
         continue;
       }
-      perror("read");
-      return -1;
+      return READ_IO_ERROR;
     }
 
     int prev = read_bytes;
@@ -415,7 +422,7 @@ int read_request(int fd, char *buffer, int cap, int *len) {
     }
   }
 
-  return 0;
+  return READ_OK;
 }
 
 // Logic for how to handle incoming client
@@ -426,16 +433,29 @@ void handle_client(int cfd, char *dir_path) {
   HttpRequest http_request = {
       .method = NULL, .target = NULL, .version = NULL, .headers.len = 0};
 
-  int ret = read_request(cfd, req_buf, MAX_REQUEST_SIZE, &req_len);
-  if (ret != 0) {
-    if (ret > 0) {
-      send_status(cfd, ret);
-    }
+  ReadResult result = read_request(cfd, req_buf, MAX_REQUEST_SIZE, &req_len);
+  if (result != READ_OK) {
+    switch (result) {
+    case READ_OK:
+      break;
+    case READ_GONE:
+      break;
+    case READ_TOO_LARGE:
+      send_status(cfd, 413);
+      break;
+    case READ_TIMEOUT:
+      send_status(cfd, 408);
+      break;
+    case READ_IO_ERROR:
+      perror("read");
+      break;
+    };
+
     close(cfd);
     return;
   }
-  // Full request buffer ready cut at
 
+  // Full request buffer ready cut at
   char *startline_end = strstr(req_buf, "\r\n");
   if (startline_end == NULL) {
     send_status(cfd, 400);
@@ -445,7 +465,7 @@ void handle_client(int cfd, char *dir_path) {
   *startline_end = '\0';
   // Startline becomes cut by inserting \0 at \r\n
 
-  ret = parse_start_line(req_buf, &http_request);
+  int ret = parse_start_line(req_buf, &http_request);
   if (ret > 0) {
     send_status(cfd, ret);
     close(cfd);
