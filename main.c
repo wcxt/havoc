@@ -289,7 +289,7 @@ void handle_request(int fd, HttpRequest *http_request, char *dir_path) {
   }
 
   // Resource path
-  char full_path[MAX_URI_LENGTH + PATH_MAX + sizeof("/index.html")];
+  char full_path[MAX_URI_LENGTH + PATH_MAX + sizeof("index.html")];
   sprintf(full_path, "%s%s", dir_path, http_request->target);
 
   // Transform / into index.html
