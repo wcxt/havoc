@@ -42,6 +42,19 @@ typedef struct {
   HttpHeaders headers;
 } HttpRequest;
 
+// HTTP status codes used by this server.
+typedef enum {
+  HTTP_OK = 200,
+  HTTP_BAD_REQUEST = 400,
+  HTTP_NOT_FOUND = 404,
+  HTTP_REQUEST_TIMEOUT = 408,
+  HTTP_PAYLOAD_TOO_LARGE = 413,
+  HTTP_URI_TOO_LONG = 414,
+  HTTP_INTERNAL_SERVER_ERROR = 500,
+  HTTP_NOT_IMPLEMENTED = 501,
+  HTTP_VERSION_NOT_SUPPORTED = 505,
+} HttpStatus;
+
 // Removes string leading and trailing whitespaces.
 // Zero-copy version
 char *trim(char *s) {
@@ -117,39 +130,37 @@ char *http_headers_get(HttpHeaders *http_headers, char *key) {
   return NULL;
 }
 
-// Returns the reason phrase for the HTTP status codes used by this server.
-// Returns NULL for codes this server does not use.
-char *get_http_code_message(int code) {
-  switch (code) {
-  case 200:
+// get_http_code_message returns the RFC 9110 reason phrase for a status code.
+char *get_http_code_message(HttpStatus status) {
+  switch (status) {
+  case HTTP_OK:
     return "OK";
-  case 400:
+  case HTTP_BAD_REQUEST:
     return "Bad Request";
-  case 404:
+  case HTTP_NOT_FOUND:
     return "Not Found";
-  case 408:
+  case HTTP_REQUEST_TIMEOUT:
     return "Request Timeout";
-  case 413:
+  case HTTP_PAYLOAD_TOO_LARGE:
     return "Payload Too Large";
-  case 414:
+  case HTTP_URI_TOO_LONG:
     return "URI Too Long";
-  case 500:
+  case HTTP_INTERNAL_SERVER_ERROR:
     return "Internal Server Error";
-  case 501:
+  case HTTP_NOT_IMPLEMENTED:
     return "Not Implemented";
-  case 505:
+  case HTTP_VERSION_NOT_SUPPORTED:
     return "HTTP Version Not Supported";
-  default:
-    return NULL;
   }
+  return "Unknown";
 }
 
 // send_status writes HTTP 1.1 response to fd with specified status code and
 // it's message Returns -1 on writing error or 0 on success
-int send_status(int fd, int status) {
+int send_status(int fd, HttpStatus status) {
   int n = dprintf(
       fd, "HTTP/1.1 %d %s\r\nConnection: Close\r\nContent-Length: 0\r\n\r\n",
-      status, get_http_code_message(status));
+      (int)status, get_http_code_message(status));
   return n < 0 ? -1 : 0;
 }
 
@@ -164,14 +175,14 @@ int parse_start_line(char *startline, HttpRequest *http_request) {
   http_request->method = startline;
   char *space = strstr(startline, " ");
   if (space == NULL) {
-    return 400;
+    return HTTP_BAD_REQUEST;
   }
   *space = '\0';
 
   http_request->target = space + 1;
   space = strstr(http_request->target, " ");
   if (space == NULL) {
-    return 400;
+    return HTTP_BAD_REQUEST;
   }
   *space = '\0';
 
@@ -180,19 +191,19 @@ int parse_start_line(char *startline, HttpRequest *http_request) {
   // Validate method (Only HEAD and GET are implemented)
   if (strcmp(http_request->method, "GET") != 0 &&
       strcmp(http_request->method, "HEAD") != 0) {
-    return 501;
+    return HTTP_NOT_IMPLEMENTED;
   }
   // Validate version (Both HTTP1.0 and 1.1 are supported)
   if (strcmp(http_request->version, "HTTP/1.1") != 0 &&
       strcmp(http_request->version, "HTTP/1.0") != 0) {
-    return 505;
+    return HTTP_VERSION_NOT_SUPPORTED;
   }
   // Validate path. We support only origin-form
   if (http_request->target[0] != '/') {
-    return 400;
+    return HTTP_BAD_REQUEST;
   }
   if (strlen(http_request->target) > MAX_URI_LENGTH) {
-    return 414;
+    return HTTP_URI_TOO_LONG;
   }
 
   return 0;
@@ -215,13 +226,13 @@ int parse_headers(char *headers, HttpRequest *http_request) {
 
     char *colon = strstr(headers, ":");
     if (colon == NULL) {
-      return 400;
+      return HTTP_BAD_REQUEST;
     }
     *colon = '\0';
     char *value = colon + 1;
 
     if (http_headers_add(&http_request->headers, headers, value) < 0) {
-      return 400;
+      return HTTP_BAD_REQUEST;
     }
 
     headers = crlf + 2;
@@ -237,10 +248,10 @@ int parse_headers(char *headers, HttpRequest *http_request) {
   }
 
   if (host_count > 1) {
-    return 400;
+    return HTTP_BAD_REQUEST;
   }
   if (strcmp(http_request->version, "HTTP/1.1") == 0 && host_count == 0) {
-    return 400;
+    return HTTP_BAD_REQUEST;
   }
 
   return 0;
@@ -286,7 +297,7 @@ void handle_request(int fd, HttpRequest *http_request, char *dir_path) {
 
   char actualpath[PATH_MAX];
   if (realpath(full_path, actualpath) == NULL) {
-    send_status(fd, 404);
+    send_status(fd, HTTP_NOT_FOUND);
     return;
   }
 
@@ -294,7 +305,7 @@ void handle_request(int fd, HttpRequest *http_request, char *dir_path) {
     if (strncmp(actualpath, dir_path, strlen(dir_path)) != 0 ||
         (actualpath[strlen(dir_path)] != '\0' &&
          actualpath[strlen(dir_path)] != '/')) {
-      send_status(fd, 404);
+      send_status(fd, HTTP_NOT_FOUND);
       return;
     }
   }
@@ -302,10 +313,10 @@ void handle_request(int fd, HttpRequest *http_request, char *dir_path) {
   int rfd = open(actualpath, O_RDONLY);
   if (rfd < 0) {
     if (errno == ENOENT) {
-      send_status(fd, 404);
+      send_status(fd, HTTP_NOT_FOUND);
     } else {
       perror("open");
-      send_status(fd, 500);
+      send_status(fd, HTTP_INTERNAL_SERVER_ERROR);
     }
     return;
   }
@@ -316,14 +327,14 @@ void handle_request(int fd, HttpRequest *http_request, char *dir_path) {
   if (ret < 0) {
     perror("fstat");
     close(rfd);
-    send_status(fd, 500);
+    send_status(fd, HTTP_INTERNAL_SERVER_ERROR);
     return;
   }
 
   // Only regular files are sendable
   if (!S_ISREG(st.st_mode)) {
     close(rfd);
-    send_status(fd, 404);
+    send_status(fd, HTTP_NOT_FOUND);
     return;
   }
 
@@ -332,9 +343,9 @@ void handle_request(int fd, HttpRequest *http_request, char *dir_path) {
 
   // Send initial response data (startline + headers)
   dprintf(fd,
-          "HTTP/1.1 200 %s\r\nContent-Length: %ld\r\nContent-Type: %s; "
+          "HTTP/1.1 %d %s\r\nContent-Length: %ld\r\nContent-Type: %s; "
           "charset=utf-8\r\nConnection: Close\r\n\r\n",
-          get_http_code_message(200), st.st_size, mimetype);
+          (int)HTTP_OK, get_http_code_message(HTTP_OK), st.st_size, mimetype);
 
   if (strcmp(http_request->method, "HEAD") == 0) {
     close(rfd);
@@ -441,10 +452,10 @@ void handle_client(int cfd, char *dir_path) {
     case READ_GONE:
       break;
     case READ_TOO_LARGE:
-      send_status(cfd, 413);
+      send_status(cfd, HTTP_PAYLOAD_TOO_LARGE);
       break;
     case READ_TIMEOUT:
-      send_status(cfd, 408);
+      send_status(cfd, HTTP_REQUEST_TIMEOUT);
       break;
     case READ_IO_ERROR:
       perror("read");
@@ -458,7 +469,7 @@ void handle_client(int cfd, char *dir_path) {
   // Full request buffer ready cut at
   char *startline_end = strstr(req_buf, "\r\n");
   if (startline_end == NULL) {
-    send_status(cfd, 400);
+    send_status(cfd, HTTP_BAD_REQUEST);
     close(cfd);
     return;
   }
@@ -467,7 +478,7 @@ void handle_client(int cfd, char *dir_path) {
 
   int ret = parse_start_line(req_buf, &http_request);
   if (ret > 0) {
-    send_status(cfd, ret);
+    send_status(cfd, (HttpStatus)ret);
     close(cfd);
     return;
   }
@@ -481,7 +492,7 @@ void handle_client(int cfd, char *dir_path) {
   } else if (headers_start[1] == '\n' && headers_start[0] == '\r') {
     headers_end = headers_start;
   } else {
-    send_status(cfd, 500);
+    send_status(cfd, HTTP_INTERNAL_SERVER_ERROR);
     close(cfd);
     return;
   }
@@ -489,7 +500,7 @@ void handle_client(int cfd, char *dir_path) {
 
   ret = parse_headers(headers_start, &http_request);
   if (ret > 0) {
-    send_status(cfd, ret);
+    send_status(cfd, (HttpStatus)ret);
     close(cfd);
     return;
   }
