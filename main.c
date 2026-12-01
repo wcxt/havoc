@@ -282,34 +282,75 @@ char *get_mimetype(char *filename) {
   return "application/octet-stream";
 }
 
+typedef enum {
+  RESOLVE_OK,
+  RESOLVE_NOT_FOUND,
+  RESOLVE_TOO_LONG,
+  RESOLVE_FORBIDDEN,
+  RESOLVE_ERROR
+} ResolveResult;
+
+// Resolves root_path with target_path
+ResolveResult resolve_path(char *root_path, char *target_path,
+                           char *resolved_path) {
+  char full_path[MAX_URI_LENGTH + PATH_MAX + sizeof("index.html")];
+  int n =
+      snprintf(full_path, sizeof(full_path), "%s%s", root_path, target_path);
+
+  if (n < 0)
+    return RESOLVE_ERROR;
+  if (n >= sizeof(full_path))
+    return RESOLVE_TOO_LONG;
+
+  // Transform / into index.html
+  if (full_path[strlen(full_path) - 1] == '/') {
+    strcat(full_path, "index.html");
+  }
+
+  if (realpath(full_path, resolved_path) == NULL) {
+    return RESOLVE_NOT_FOUND;
+  }
+
+  if (strcmp(root_path, "/") == 0) {
+    return RESOLVE_OK;
+  }
+
+  if (strncmp(resolved_path, root_path, strlen(root_path)) != 0 ||
+      (resolved_path[strlen(root_path)] != '\0' &&
+       resolved_path[strlen(root_path)] != '/')) {
+    return RESOLVE_FORBIDDEN;
+  }
+
+  return RESOLVE_OK;
+}
+
 void handle_request(int fd, HttpRequest *http_request, char *dir_path) {
   char *rest = strpbrk(http_request->target, "?#");
   if (rest != NULL) {
     *rest = '\0';
   }
 
-  // Resource path
-  char full_path[MAX_URI_LENGTH + PATH_MAX + sizeof("index.html")];
-  sprintf(full_path, "%s%s", dir_path, http_request->target);
-
-  // Transform / into index.html
-  if (http_request->target[strlen(http_request->target) - 1] == '/') {
-    strcat(full_path, "index.html");
-  }
-
   char actualpath[PATH_MAX];
-  if (realpath(full_path, actualpath) == NULL) {
-    send_status(fd, HTTP_NOT_FOUND);
-    return;
-  }
-
-  if (!(strcmp(dir_path, "/") == 0)) {
-    if (strncmp(actualpath, dir_path, strlen(dir_path)) != 0 ||
-        (actualpath[strlen(dir_path)] != '\0' &&
-         actualpath[strlen(dir_path)] != '/')) {
+  ResolveResult result =
+      resolve_path(dir_path, http_request->target, actualpath);
+  if (result != RESOLVE_OK) {
+    switch (result) {
+    case RESOLVE_OK:
+      break;
+    case RESOLVE_NOT_FOUND:
       send_status(fd, HTTP_NOT_FOUND);
-      return;
+      break;
+    case RESOLVE_FORBIDDEN:
+      send_status(fd, HTTP_NOT_FOUND);
+      break;
+    case RESOLVE_TOO_LONG:
+      fprintf(stderr, "resolve path impossible state");
+      break;
+    case RESOLVE_ERROR:
+      perror("resolve_path");
+      break;
     }
+    return;
   }
 
   int rfd = open(actualpath, O_RDONLY);
