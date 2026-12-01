@@ -290,7 +290,10 @@ typedef enum {
   RESOLVE_ERROR
 } ResolveResult;
 
-// Resolves root_path with target_path
+// resolve_path resolves joined root_path with target_path into resolved_path.
+// Primary job of the function is to resolve path so it maps to filesystem when
+// handling client request Function assumes following capacities:
+// root_path(PATH_MAX), target_path(MAX_URI_LENGTH), resolved_path(PATH_MAX)
 ResolveResult resolve_path(char *root_path, char *target_path,
                            char *resolved_path) {
   char full_path[MAX_URI_LENGTH + PATH_MAX + sizeof("index.html")];
@@ -315,6 +318,7 @@ ResolveResult resolve_path(char *root_path, char *target_path,
     return RESOLVE_OK;
   }
 
+  // Check if resolved_path is within root_path
   if (strncmp(resolved_path, root_path, strlen(root_path)) != 0 ||
       (resolved_path[strlen(root_path)] != '\0' &&
        resolved_path[strlen(root_path)] != '/')) {
@@ -338,16 +342,16 @@ void handle_request(int fd, HttpRequest *http_request, char *dir_path) {
     case RESOLVE_OK:
       break;
     case RESOLVE_NOT_FOUND:
-      send_status(fd, HTTP_NOT_FOUND);
-      break;
     case RESOLVE_FORBIDDEN:
       send_status(fd, HTTP_NOT_FOUND);
       break;
     case RESOLVE_TOO_LONG:
-      fprintf(stderr, "resolve path impossible state");
+      fprintf(stderr, "resolve_path: exceeded full_path size");
+      send_status(fd, HTTP_INTERNAL_SERVER_ERROR);
       break;
     case RESOLVE_ERROR:
       perror("resolve_path");
+      send_status(fd, HTTP_INTERNAL_SERVER_ERROR);
       break;
     }
     return;
@@ -355,12 +359,8 @@ void handle_request(int fd, HttpRequest *http_request, char *dir_path) {
 
   int rfd = open(actualpath, O_RDONLY);
   if (rfd < 0) {
-    if (errno == ENOENT) {
-      send_status(fd, HTTP_NOT_FOUND);
-    } else {
-      perror("open");
-      send_status(fd, HTTP_INTERNAL_SERVER_ERROR);
-    }
+    perror("open");
+    send_status(fd, HTTP_INTERNAL_SERVER_ERROR);
     return;
   }
 
