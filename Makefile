@@ -12,6 +12,7 @@ debug: havoc-debug
 
 check: havoc-debug
 	./tests/smoke.sh ./$<
+	python ./tests/hol.py ./$<
 
 havoc-debug: main.c
 	$(CC) $(CFLAGS) $(CPPFLAGS) $(SAN) -O0 -o $@ $<
