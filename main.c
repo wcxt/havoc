@@ -12,6 +12,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/limits.h>
+#include <poll.h>
 #include <signal.h>
 #include <stddef.h>
 #include <sys/sendfile.h>
@@ -402,6 +403,9 @@ void handle_request(int fd, HttpRequest *http_request, char *dir_path) {
       if (bytes_written < 0 && errno == EINTR) {
         continue;
       }
+      if (bytes_written < 0 && errno == EAGAIN) {
+        continue;
+      }
       if (bytes_written < 0) {
         perror("sendfile");
       }
@@ -431,6 +435,8 @@ typedef enum {
 ReadResult read_request(int fd, char *buffer, int cap, int *len) {
   time_t deadline = time(NULL);
   deadline += 8;
+  time_t read_deadline = time(NULL);
+  read_deadline += SOCKET_TIMEOUT;
 
   int read_bytes = 0;
   while (1) {
@@ -455,13 +461,20 @@ ReadResult read_request(int fd, char *buffer, int cap, int *len) {
         return READ_GONE;
       }
       if (errno == EAGAIN || errno == EWOULDBLOCK) {
-        return READ_TIMEOUT;
+        current = time(NULL);
+        diff = difftime(read_deadline, current);
+        if (diff <= 0) {
+          return READ_TIMEOUT;
+        }
+        continue;
       }
       if (errno == EINTR) {
         continue;
       }
       return READ_IO_ERROR;
     }
+    read_deadline = time(NULL);
+    read_deadline += SOCKET_TIMEOUT;
 
     int prev = read_bytes;
     read_bytes += n;
@@ -706,10 +719,7 @@ int main(int argc, char *argv[]) {
       perror("accept");
       break;
     }
-    struct timeval tv = {.tv_sec = SOCKET_TIMEOUT, .tv_usec = 0};
-
-    setsockopt(cfd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-    setsockopt(cfd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+    fcntl(cfd, F_SETFL, fcntl(cfd, F_GETFL, 0) | O_NONBLOCK);
 
     handle_client(cfd, directory);
   }
