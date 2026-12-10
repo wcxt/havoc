@@ -671,6 +671,9 @@ int main(int argc, char *argv[]) {
     return EXIT_FAILURE;
   }
 
+  // Make nonblocking socket for nonblocking accept
+  fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
+
   int opt = 1;
   int ret = setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
   if (ret < 0) {
@@ -706,7 +709,8 @@ int main(int argc, char *argv[]) {
     int cfd = accept(fd, NULL, NULL);
     if (cfd < 0) {
       // Aborted by client or interrupted by signal
-      if (errno == ECONNABORTED || errno == EINTR) {
+      if (errno == ECONNABORTED || errno == EINTR || errno == EAGAIN ||
+          errno == EWOULDBLOCK) {
         continue;
       }
       // Resource exhaustation
