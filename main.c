@@ -23,6 +23,7 @@
 #define MAX_REQUEST_SIZE 65536
 #define MAX_REQUEST_HEADERS 64
 #define MAX_URI_LENGTH 1024
+#define MAX_CLIENTS 64
 #define SOCKET_TIMEOUT 5
 #define DEFAULT_PORT 8080
 
@@ -703,30 +704,77 @@ int main(int argc, char *argv[]) {
     return EXIT_FAILURE;
   }
 
+  // Create pollfds array with server fd
+  struct pollfd fds[MAX_CLIENTS + 1];
+  fds[0].fd = fd;
+  fds[0].events = POLLIN;
+  int clients_len = 0;
+
+  while (1) {
+    ret = poll(fds, clients_len + 1, -1);
+    if (ret < 0) {
+      if (errno == EINTR || errno == EAGAIN) {
+        continue;
+      }
+      perror("poll");
+      close(fd);
+      return EXIT_FAILURE;
+    }
+
+    if (fds[0].revents & POLLIN) {
+      int client_fd = accept(fds[0].fd, NULL, NULL);
+      if (client_fd < 0) {
+        if (errno == ECONNABORTED || errno == EINTR || errno == EAGAIN ||
+            errno == EWOULDBLOCK) {
+          continue;
+        }
+        // Resource exhaustation
+        if (errno == EMFILE || errno == ENFILE || errno == ENOMEM ||
+            errno == ENOBUFS) {
+          perror("accept");
+          sleep(1);
+          continue;
+        }
+        perror("accept");
+        close(fd);
+        return EXIT_FAILURE;
+      }
+
+      fcntl(client_fd, F_SETFL, fcntl(client_fd, F_GETFL, 0) | O_NONBLOCK);
+
+      clients_len += 1;
+      fds[clients_len].fd = client_fd;
+      fds[clients_len].events = 0;
+      if (clients_len >= MAX_CLIENTS) {
+        fds[0].events = 0;
+      }
+    }
+  }
+
   // Basic TCP accept loopq
   // accept -> read data -> process data -> close connection
-  while (1) {
-    int cfd = accept(fd, NULL, NULL);
-    if (cfd < 0) {
-      // Aborted by client or interrupted by signal
-      if (errno == ECONNABORTED || errno == EINTR || errno == EAGAIN ||
-          errno == EWOULDBLOCK) {
-        continue;
-      }
-      // Resource exhaustation
-      if (errno == EMFILE || errno == ENFILE || errno == ENOMEM ||
-          errno == ENOBUFS) {
-        perror("accept");
-        sleep(1);
-        continue;
-      }
-      perror("accept");
-      break;
-    }
-    fcntl(cfd, F_SETFL, fcntl(cfd, F_GETFL, 0) | O_NONBLOCK);
-
-    handle_client(cfd, directory);
-  }
+  // while (1) {
+  //   int cfd = accept(fd, NULL, NULL);
+  //   if (cfd < 0) {
+  //     // Aborted by client or interrupted by signal or non-blocking
+  //     if (errno == ECONNABORTED || errno == EINTR || errno == EAGAIN ||
+  //         errno == EWOULDBLOCK) {
+  //       continue;
+  //     }
+  //     // Resource exhaustation
+  //     if (errno == EMFILE || errno == ENFILE || errno == ENOMEM ||
+  //         errno == ENOBUFS) {
+  //       perror("accept");
+  //       sleep(1);
+  //       continue;
+  //     }
+  //     perror("accept");
+  //     break;
+  //   }
+  //   fcntl(cfd, F_SETFL, fcntl(cfd, F_GETFL, 0) | O_NONBLOCK);
+  //
+  //   handle_client(cfd, directory);
+  // }
   close(fd);
   return EXIT_SUCCESS;
 }
