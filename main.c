@@ -15,6 +15,7 @@
 #include <poll.h>
 #include <signal.h>
 #include <stddef.h>
+#include <sys/poll.h>
 #include <sys/sendfile.h>
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -717,8 +718,25 @@ int main(int argc, char *argv[]) {
         continue;
       }
       perror("poll");
-      close(fd);
-      return EXIT_FAILURE;
+      break;
+    }
+
+    // Check for errors on server (should not happen)
+    if (fds[0].revents & (POLLERR | POLLHUP | POLLNVAL)) {
+      fprintf(stderr, "poll server fd error: %d\n", fds[0].revents);
+      break;
+    }
+
+    // Check for errors on clients
+    for (int i = 1; i < clients_len + 1; i++) {
+      if (fds[i].revents & (POLLERR | POLLHUP)) {
+        close(fds[i].fd);
+        fds[i].fd = -1;
+      } else if (fds[i].revents & POLLNVAL) {
+        // Should not happen (programmer error)
+        fprintf(stderr, "poll fd: %d is already closed\n", fds[i].fd);
+        fds[i].fd = -1;
+      }
     }
 
     if (fds[0].revents & POLLIN) {
@@ -751,6 +769,13 @@ int main(int argc, char *argv[]) {
     }
   }
 
+  // Cleanup non-closed poll fds
+  for (int i = 0; i < clients_len + 1; i++) {
+    if (fds[i].fd != -1)
+      close(fds[i].fd);
+  }
+
+  return EXIT_FAILURE;
   // Basic TCP accept loopq
   // accept -> read data -> process data -> close connection
   // while (1) {
@@ -775,6 +800,4 @@ int main(int argc, char *argv[]) {
   //
   //   handle_client(cfd, directory);
   // }
-  close(fd);
-  return EXIT_SUCCESS;
 }
