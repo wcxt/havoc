@@ -712,6 +712,25 @@ int main(int argc, char *argv[]) {
   int clients_len = 0;
 
   while (1) {
+    // rebuild fds array
+    int new_clients_len = 0;
+    for (int i = 1; i < clients_len + 1; i++) {
+      if (fds[i].fd == -1) {
+        continue;
+      }
+      new_clients_len += 1;
+      fds[new_clients_len] = fds[i];
+    }
+    clients_len = new_clients_len;
+
+    // check if we can accept clients
+    if (clients_len >= MAX_CLIENTS) {
+      fds[0].events = 0;
+    } else {
+      fds[0].events = POLLIN;
+    }
+    printf("%d\n", new_clients_len);
+
     ret = poll(fds, clients_len + 1, -1);
     if (ret < 0) {
       if (errno == EINTR || errno == EAGAIN) {
@@ -722,7 +741,9 @@ int main(int argc, char *argv[]) {
     }
 
     // Check for errors on server (should not happen)
-    if (fds[0].revents & (POLLERR | POLLHUP | POLLNVAL)) {
+    if (fds[0].revents & (POLLERR | POLLHUP)) {
+      close(fds[0].fd);
+      fds[0].fd = -1;
       fprintf(stderr, "poll server fd error: %d\n", fds[0].revents);
       break;
     }
